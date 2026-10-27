@@ -93,3 +93,20 @@ When the game asks for text (naming a horse), the window dims and shows an on-sc
 ## Button icons
 
 `python3.14 games/totk/scripts/make_button_icons.py <mods folder> --app <Tears of the Kingdom.app> --style keyboard` (or `--style xbox`) writes a mod that draws the Mac keyboard keys (J K I U for A B X Y, W A S D, the arrow keys and so on) or Xbox buttons (B A Y X in the Switch positions, LB/RB, LT/RT, Menu/View) in the game's button prompts. It redraws the icon font in each language's font archive from your own RomFS (nothing of the game is in the project), so the icons change in every game language, Korean and Chinese included, and writes the manifest, with the game's resource size table grown to fit the larger fonts (without it the game stops at start); files already in the folder are kept. A mod made by an earlier version of the script covers the other languages only: make it again with `--replace`. Needs Python 3.14 and `python3.14 -m pip install fonttools`. If the folder already has a font archive (another mod's, or an earlier run) it stops; `--replace` overwrites it, which is also how to switch styles. The Xbox icons match the default face-button mapping (by position); with `TOTK_FACE_BUTTONS=label` or face buttons changed in `controls.txt` they do not. remove the `Font` folder and `System/Resource/ResourceSizeTable.*` from the mod and run `make_mod_manifest.py` to go back. Prompts drawn as fixed images (some tutorial animations) keep the Switch icons.
+
+## Local HDR comparison build (TOTK 1.4.3, Mac)
+
+In the key-1 panel, open **HDR tone mapping → Adjust**. The four-segment method selector switches live between:
+
+| Method | Processing |
+|---|---|
+| SDR | Original SDR presentation; the HDR master is off. |
+| RenoDX | The local scene/bloom tone mapper with independent game/UI white and grading. |
+| PR582 | The original PR #582 scene-guided gain and display shoulder. Defaults are gain 2.5 and transition 2.0. |
+| SDR boost | The old HLG-shaped expansion of the finished SDR image, including game UI. Defaults are strength 65% and ceiling 2.5×. |
+
+Each enhancement keeps a separate parameter profile. Existing `hdr-*.txt` values remain the RenoDX profile; the other profiles use `hdr-pr582-*` and `hdr-sdr-hlg-*` files beside `controls.txt`. `hdr-method.txt` remembers the last enhancement. Selecting SDR turns the master off; key 8 restores the last enhancement. Reset affects only the current profile. Numeric controls remain sliders.
+
+PR582 reproduces its mapping formula on the shared FP16 presentation and RGB-only alpha compatibility path; it is not a byte-for-byte copy of the entire PR renderer. SDR boost retains the original post-SDR quantization and can also expand bright UI. Its effective ceiling is `1 + strength × (min(display headroom, ceiling, 8) − 1)`; zero strength or a ceiling of one uses SDR presentation directly.
+
+For a color comparison, keep the scene, display brightness and resolution fixed. Turn frame interpolation off before comparing: selecting SDR would otherwise restore the previously requested interpolation mode. The app does not automatically capture frames or run comparison tests.

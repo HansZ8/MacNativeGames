@@ -71,6 +71,7 @@ static void settings_navigate(int hdr);
 @property(copy) NSString *help;
 @property(copy) NSString *actionTitle;
 @property BOOL slider;
+@property BOOL segmented;
 @property int minimum,maximum,step;
 @property(copy) NSString *(^valueTitle)(int value);
 @property(strong) NSTextField *readout;
@@ -90,7 +91,8 @@ static void settings_navigate(int hdr);
  if(self.slider){
   v=self.minimum+(int)lround((((NSSlider *)sender).doubleValue-self.minimum)/self.step)*self.step;
   v=MAX(self.minimum,MIN(self.maximum,v));((NSSlider *)sender).doubleValue=v;
- }else if(!self.actionTitle)v=[sender isKindOfClass:NSSwitch.class]?((NSSwitch *)sender).state==NSControlStateValueOn:self.values[(NSUInteger)MAX(0,((NSPopUpButton *)sender).indexOfSelectedItem)].intValue;
+ }else if(self.segmented)v=self.values[MAX(0,((NSSegmentedControl *)sender).selectedSegment)].intValue;
+ else if(!self.actionTitle)v=[sender isKindOfClass:NSSwitch.class]?((NSSwitch *)sender).state==NSControlStateValueOn:self.values[(NSUInteger)MAX(0,((NSPopUpButton *)sender).indexOfSelectedItem)].intValue;
  if(self.set)self.set(v);
  if(!self.slider)[self.control.window makeFirstResponder:self.control.window.contentView];
  settings_refresh_all();
@@ -99,6 +101,7 @@ static void settings_navigate(int hdr);
  if(self.available)self.control.enabled=self.available();
  if(self.actionTitle)return;
  int v=self.get?self.get():0;
+ if(self.segmented){NSUInteger i=[self.values indexOfObject:@(v)];if(i!=NSNotFound)((NSSegmentedControl *)self.control).selectedSegment=(NSInteger)i;return;}
  if(self.slider){((NSSlider *)self.control).doubleValue=v;self.readout.stringValue=self.valueTitle?self.valueTitle(v):[NSString stringWithFormat:@"%d",v];return;}
  if(!self.choices){((NSSwitch *)self.control).state=v?NSControlStateValueOn:NSControlStateValueOff;return;}
  NSPopUpButton *p=(NSPopUpButton *)self.control;
@@ -159,21 +162,37 @@ static TOTKSettingRow *settings_hdr_parameter(int which,NSString *title){
  const TotkHDRParameter *p=&totk_hdr_parameters[which];
  TOTKSettingRow *r=settings_row(title,nil,nil,^int{return (int)lroundf(front_hdr_parameter(which)*1000);},^(int v){front_hdr_parameter_save(which,v/1000.0f);});
  r.slider=YES;r.minimum=(int)lroundf(p->minimum*1000);r.maximum=(int)lroundf(p->maximum*1000);
- r.step=which==TOTK_HDR_PEAK?1000:which==TOTK_HDR_CONTRAST||which>=TOTK_HDR_SDR_PIVOT?10:50;
+ int method=front_hdr_method();
+ r.step=which==TOTK_HDR_PEAK?1000:which==TOTK_HDR_CONTRAST||which==TOTK_HDR_SDR_PIVOT||which==TOTK_HDR_HUE||which==TOTK_HDR_PURITY||which==TOTK_HDR_VANILLA_SATURATION||which==TOTK_HDR_HLG_STRENGTH?10:50;
+ if(method==TOTK_HDR_SDR_HLG&&which==TOTK_HDR_PEAK){r.minimum=1000;r.maximum=8000;r.step=100;}
+ r.available=^BOOL{return front_hdr_enabled();};
  r.valueTitle=^NSString *(int v){
   float f=v/1000.0f;
   if(which==TOTK_HDR_PEAK&&v==0)return settings_text("自动","Auto");
   if(which==TOTK_HDR_EXPOSURE)return [NSString stringWithFormat:@"%+.2f EV",f];
-  if(which>=TOTK_HDR_SDR_PIVOT)return [NSString stringWithFormat:@"%.0f%%",f*100];
-  return [NSString stringWithFormat:which==TOTK_HDR_PEAK?@"%.0f×":@"%.2f×",f];
+  if((which>=TOTK_HDR_SDR_PIVOT&&which<=TOTK_HDR_VANILLA_SATURATION)||which==TOTK_HDR_HLG_STRENGTH)return [NSString stringWithFormat:@"%.0f%%",f*100];
+  return [NSString stringWithFormat:which==TOTK_HDR_PEAK?(method==TOTK_HDR_SDR_HLG?@"%.1f×":@"%.0f×"):@"%.2f×",f];
  };
  r.help=settings_text("拖动即时生效，停止拖动后自动保存。游戏／界面白点以屏幕当前 SDR 白为 1×，峰值受实际 EDR 余量限制。","Applies while dragging and saves after the drag. Game/UI white uses current SDR white as 1×; peak is bounded by actual EDR headroom.");
  return r;
 }
 static void settings_hdr_rows(NSMutableArray<TOTKSettingRow *> *rows){
- static const char *const zh[TOTK_HDR_PARAMETER_COUNT]={"峰值亮度","游戏白点","界面白点","曝光","高光","暗部","对比度","饱和度","Bloom 泛光","原版曲线保留","原版色相保留","原版褪色保留","原版饱和度"};
- static const char *const en[TOTK_HDR_PARAMETER_COUNT]={"Peak brightness","Game white","UI white","Exposure","Highlights","Shadows","Contrast","Saturation","Bloom","SDR blend","SDR hue","SDR blowout","Vanilla saturation"};
- for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++)[rows addObject:settings_hdr_parameter(i,settings_text(zh[i],en[i]))];
+ TOTKSettingRow *mode=settings_row(settings_text("映射方案","Method"),
+  @[settings_text("SDR 基准","SDR"),@"RenoDX",@"PR582",settings_text("SDR 增强","SDR boost")],
+  @[@(TOTK_HDR_SDR),@(TOTK_HDR_RENODX),@(TOTK_HDR_PR582),@(TOTK_HDR_SDR_HLG)],
+  ^int{return front_hdr_enabled()?front_hdr_method():TOTK_HDR_SDR;},^(int v){front_hdr_method_set(v);settings_navigate(1);});
+ mode.segmented=YES;
+ mode.help=settings_text("SDR：原始输出；RenoDX：场景重映射；PR582：保留原色调，以场景亮度重建高光；SDR 增强：旧 HLG 曲线上变换，含界面。每个增强方案独立保存参数。SDR 基准下灰色滑块保留上次方案的设置，8 键恢复该方案。","SDR: original output. RenoDX: scene tone mapping. PR582: scene-guided highlight gain on original colors. SDR boost: the old HLG-shaped expansion, including UI. Each enhancement has its own saved profile. In SDR, disabled sliders retain the last profile; key 8 restores it.");
+ [rows addObject:mode];
+ static const char *const zh[TOTK_HDR_PARAMETER_COUNT]={"峰值亮度","游戏白点","界面白点","曝光","高光","暗部","对比度","饱和度","Bloom 泛光","原版曲线保留","原版色相保留","原版褪色保留","原版饱和度","高光增益幅度","高光增益过渡","增强强度"};
+ static const char *const en[TOTK_HDR_PARAMETER_COUNT]={"Peak brightness","Game white","UI white","Exposure","Highlights","Shadows","Contrast","Saturation","Bloom","SDR blend","SDR hue","SDR blowout","Vanilla saturation","Highlight gain","Gain transition","Enhancement strength"};
+ int method=front_hdr_method();
+ for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++){
+  BOOL show=method==TOTK_HDR_RENODX?i<=TOTK_HDR_VANILLA_SATURATION:
+   method==TOTK_HDR_PR582?(i<=TOTK_HDR_UI_WHITE||i==TOTK_HDR_PR_GAIN||i==TOTK_HDR_PR_KNEE):
+   (i==TOTK_HDR_PEAK||i==TOTK_HDR_HLG_STRENGTH);
+  if(show)[rows addObject:settings_hdr_parameter(i,settings_text(zh[i],en[i]))];
+ }
 }
 static TOTKSettingRow *settings_mouse_sensitivity(void){
  TOTKSettingRow *r=settings_row(settings_text("鼠标／触摸板灵敏度","Mouse / trackpad sensitivity"),nil,nil,
@@ -277,10 +296,10 @@ enum { SETTINGS_W = 520, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 5
  NSArray<TOTKSettingRow *> *rows=hdr?hdrRows:settings_rows();
  /* The rows close up (down to 24 pt, 2 pt apart: a 26 pt menu then meets the next one's edge) when the panel would not fit the window (21:9 or 32:9 on a laptop
     screen), so its title, close button and first rows stay in view. */
- CGFloat n=rows.count,rowH=SETTINGS_ROW_H,gap=SETTINGS_GAP,room=window?window.contentView.bounds.size.height-8:CGFLOAT_MAX;
- if(n&&SETTINGS_TOP+n*(rowH+gap)-gap+SETTINGS_BOTTOM>room){gap=2;rowH=fmax(24,floor((room-SETTINGS_TOP-SETTINGS_BOTTOM+gap)/n-gap));}
+ CGFloat n=rows.count,layoutN=hdr?14:n,rowH=SETTINGS_ROW_H,gap=SETTINGS_GAP,room=window?window.contentView.bounds.size.height-8:CGFLOAT_MAX;
+ if(layoutN&&SETTINGS_TOP+layoutN*(rowH+gap)-gap+SETTINGS_BOTTOM>room){gap=2;rowH=fmax(24,floor((room-SETTINGS_TOP-SETTINGS_BOTTOM+gap)/layoutN-gap));}
  CGFloat listH=n*(rowH+gap)-gap;
- CGFloat h=fmin(SETTINGS_TOP+listH+SETTINGS_BOTTOM,fmax(SETTINGS_TOP+SETTINGS_BOTTOM+80,room));
+ CGFloat h=fmin(SETTINGS_TOP+layoutN*(rowH+gap)-gap+SETTINGS_BOTTOM,fmax(SETTINGS_TOP+SETTINGS_BOTTOM+80,room));
  if(!(self=[super initWithFrame:NSMakeRect(0,0,SETTINGS_W,h)]))return nil;
  self.hdrPage=hdr;self.rows=rows;self.controllerTargets=[NSMutableArray array];self.controllerIndex=0;self.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
  self.wantsLayer=YES;self.layer.backgroundColor=[NSColor colorWithCalibratedRed:0.10 green:0.16 blue:0.20 alpha:0.9].CGColor;
@@ -293,14 +312,16 @@ enum { SETTINGS_W = 520, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 5
  close.font=[NSFont systemFontOfSize:15 weight:NSFontWeightBold];close.contentTintColor=NSColor.whiteColor;close.frame=NSMakeRect(SETTINGS_W-40,h-40,28,28);[self addSubview:close];
  NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(14,SETTINGS_BOTTOM,SETTINGS_W-28,h-SETTINGS_TOP-SETTINGS_BOTTOM)];
  scroll.drawsBackground=NO;scroll.borderType=NSNoBorder;scroll.hasVerticalScroller=YES;scroll.autohidesScrollers=YES;scroll.scrollerStyle=NSScrollerStyleOverlay;
- NSView *document=[[NSView alloc] initWithFrame:NSMakeRect(0,0,SETTINGS_W-28,listH)];scroll.documentView=document;self.rowsScroll=scroll;[self addSubview:scroll];
+ NSView *document=[[NSView alloc] initWithFrame:NSMakeRect(0,0,SETTINGS_W-28,fmax(listH,scroll.contentSize.height))];scroll.documentView=document;self.rowsScroll=scroll;[self addSubview:scroll];
  for(NSUInteger i=0;i<rows.count;i++){
-  TOTKSettingRow *r=rows[i];CGFloat y=listH-(i+1)*rowH-i*gap,rw=SETTINGS_W-28;
+  TOTKSettingRow *r=rows[i];CGFloat y=document.bounds.size.height-(i+1)*rowH-i*gap,rw=SETTINGS_W-28;
   NSView *band=[[NSView alloc] initWithFrame:NSMakeRect(0,y,rw,rowH)];band.wantsLayer=YES;
   band.layer.backgroundColor=[NSColor colorWithCalibratedWhite:0 alpha:0.28].CGColor;band.layer.cornerRadius=6;[document addSubview:band];
   NSTextField *label=[NSTextField labelWithString:r.title];label.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
   label.textColor=[NSColor colorWithCalibratedWhite:0.92 alpha:1];label.frame=NSMakeRect(12,floor((rowH-18)/2),rw-SETTINGS_POP_W-24,18);[band addSubview:label];
-  if(r.slider){
+  if(r.segmented){NSSegmentedControl *seg=[NSSegmentedControl segmentedControlWithLabels:r.choices trackingMode:NSSegmentSwitchTrackingSelectOne target:r action:@selector(changed:)];
+   seg.font=[NSFont systemFontOfSize:11];seg.frame=NSMakeRect(rw-SETTINGS_POP_W-8,floor((rowH-26)/2),SETTINGS_POP_W,26);r.control=seg;}
+  else if(r.slider){
    NSSlider *slider=[NSSlider sliderWithValue:r.get?r.get():r.minimum minValue:r.minimum maxValue:r.maximum target:r action:@selector(changed:)];
    slider.continuous=YES;slider.frame=NSMakeRect(rw-SETTINGS_POP_W-8,(rowH-24)/2,SETTINGS_POP_W-90,24);r.control=slider;
    NSTextField *value=[NSTextField labelWithString:@""];value.alignment=NSTextAlignmentRight;value.font=[NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
@@ -313,7 +334,7 @@ enum { SETTINGS_W = 520, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 5
   r.control.toolTip=r.help;label.toolTip=r.help;
   r.control.refusesFirstResponder=YES;r.control.target=r;r.control.action=@selector(changed:);[band addSubview:r.control];[self.controllerTargets addObject:band];
  }
- [document scrollPoint:NSMakePoint(0,fmax(0,listH-scroll.contentSize.height))];
+ [document scrollPoint:NSMakePoint(0,fmax(0,document.bounds.size.height-scroll.contentSize.height))];
  CGFloat bw=(SETTINGS_W-28-10)/2;
  NSButton *contrib=[NSButton buttonWithTitle:hdr?settings_text("‹ 返回设置","‹ Back to settings"):settings_text("贡献着色器和管线","Contribute shaders and pipelines") target:self action:hdr?@selector(back:):@selector(contribute:)];
  contrib.frame=NSMakeRect(14,40,bw,30);contrib.refusesFirstResponder=YES;[self addSubview:contrib];[self.controllerTargets addObject:contrib];
@@ -326,7 +347,10 @@ enum { SETTINGS_W = 520, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 5
  __weak TOTKSettingsPanel *weak=self;self.timer=[NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer *t){(void)t;if(!weak.hidden)[weak refresh];}];
  return self;
 }
--(void)refresh{for(TOTKSettingRow *r in self.rows)[r refresh];}
+-(void)refresh{
+ for(TOTKSettingRow *r in self.rows)[r refresh];
+ if(self.hdrPage&&self.controllerTargets.count>self.rows.count+1)((NSButton *)self.controllerTargets.lastObject).enabled=front_hdr_enabled();
+}
 -(BOOL)controllerEnabled:(NSInteger)i{
  if(i<0||i>=(NSInteger)self.controllerTargets.count)return NO;
  if(i<(NSInteger)self.rows.count){TOTKSettingRow *r=self.rows[i];return r.set!=nil&&r.control.enabled;}
@@ -365,7 +389,8 @@ enum { SETTINGS_W = 520, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 5
  if(i>=(NSInteger)self.rows.count){if(select)[(NSButton *)self.controllerTargets[i] performClick:nil];return;}
  TOTKSettingRow *r=self.rows[i];
  if(r.actionTitle){if(select)[(NSButton *)r.control performClick:nil];return;}
- if(r.slider){NSSlider *slider=(NSSlider *)r.control;slider.doubleValue=MAX(r.minimum,MIN(r.maximum,slider.doubleValue+step*r.step));}
+ if(r.segmented){NSSegmentedControl *seg=(NSSegmentedControl *)r.control;NSInteger n=seg.segmentCount;seg.selectedSegment=(MAX(0,seg.selectedSegment)+step+n)%n;}
+ else if(r.slider){NSSlider *slider=(NSSlider *)r.control;slider.doubleValue=MAX(r.minimum,MIN(r.maximum,slider.doubleValue+step*r.step));}
  else if(r.choices){
   NSPopUpButton *p=(NSPopUpButton *)r.control;NSInteger n=p.numberOfItems;if(n<2)return;
   NSInteger index=p.indexOfSelectedItem;if(index<0)index=0;

@@ -25,53 +25,68 @@ int front_hdr_supported(void){return totk_hdr_available();}
 int front_hdr_enabled(void){return atomic_load(&hdrEnabled);}
 
 static pthread_mutex_t hdrParameterLock=PTHREAD_MUTEX_INITIALIZER;
-static float hdrParameters[TOTK_HDR_PARAMETER_COUNT];
+static float hdrParameters[TOTK_HDR_METHOD_COUNT][TOTK_HDR_PARAMETER_COUNT];
+static _Atomic int hdrMethod=TOTK_HDR_RENODX;
+int front_hdr_method(void){return atomic_load(&hdrMethod);}
 static int hdrParametersReady;
-void front_hdr_parameters(float *values){
+int front_hdr_parameters(float *values){
  pthread_mutex_lock(&hdrParameterLock);
- for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++)values[i]=hdrParametersReady?hdrParameters[i]:totk_hdr_parameters[i].initial;
- pthread_mutex_unlock(&hdrParameterLock);
+ int method=front_hdr_method();
+ for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++)values[i]=hdrParametersReady?hdrParameters[method][i]:totk_hdr_initial(method,i);
+ pthread_mutex_unlock(&hdrParameterLock);return method;
 }
 static float front_hdr_parameter(int which){
  float values[TOTK_HDR_PARAMETER_COUNT];front_hdr_parameters(values);return values[which];
 }
 static NSTimer *hdrSaveTimer;
-static unsigned char hdrParameterDirty[TOTK_HDR_PARAMETER_COUNT];   /* main thread */
+static unsigned char hdrParameterDirty[TOTK_HDR_METHOD_COUNT][TOTK_HDR_PARAMETER_COUNT];
+static const char *front_hdr_parameter_file(int method,int which,char *name,size_t n){
+ const char *file=totk_hdr_parameters[which].file;
+ if(method==TOTK_HDR_RENODX)return file;   /* retain existing RenoDX preferences */
+ snprintf(name,n,"hdr-%s-%s",method==TOTK_HDR_PR582?"pr582":"sdr-hlg",file+4);return name;
+}
 static void front_hdr_parameters_flush(void){
  [hdrSaveTimer invalidate];hdrSaveTimer=nil;
- for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++)if(hdrParameterDirty[i]){
-  hdrParameterDirty[i]=0;char word[32];snprintf(word,sizeof word,"%.5g",front_hdr_parameter(i));
-  runtime_setting_save(totk_hdr_parameters[i].file,word,"HDR parameter");
+ for(int m=1;m<TOTK_HDR_METHOD_COUNT;m++)for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++)if(hdrParameterDirty[m][i]){
+  hdrParameterDirty[m][i]=0;char word[32],name[128];
+  pthread_mutex_lock(&hdrParameterLock);float value=hdrParameters[m][i];pthread_mutex_unlock(&hdrParameterLock);
+  snprintf(word,sizeof word,"%.5g",value);runtime_setting_save(front_hdr_parameter_file(m,i,name,sizeof name),word,"HDR parameter");
  }
 }
 static void front_hdr_parameter_save(int which,float value){
- const TotkHDRParameter *p=&totk_hdr_parameters[which];
- if(!isfinite(value))return;
- value=fminf(fmaxf(value,p->minimum),p->maximum);
- pthread_mutex_lock(&hdrParameterLock);hdrParameters[which]=value;pthread_mutex_unlock(&hdrParameterLock);
- hdrParameterDirty[which]=1;[hdrSaveTimer invalidate];
+ const TotkHDRParameter *p=&totk_hdr_parameters[which];if(!isfinite(value))return;
+ int method=front_hdr_method();value=fminf(fmaxf(value,p->minimum),p->maximum);
+ pthread_mutex_lock(&hdrParameterLock);hdrParameters[method][which]=value;pthread_mutex_unlock(&hdrParameterLock);
+ hdrParameterDirty[method][which]=1;[hdrSaveTimer invalidate];
  hdrSaveTimer=[NSTimer scheduledTimerWithTimeInterval:0.25 repeats:NO block:^(NSTimer *t){(void)t;front_hdr_parameters_flush();}];
 }
 static void front_hdr_parameters_reset(void){
- pthread_mutex_lock(&hdrParameterLock);
- for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++)hdrParameters[i]=totk_hdr_parameters[i].initial;
+ int method=front_hdr_method();pthread_mutex_lock(&hdrParameterLock);
+ for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++)hdrParameters[method][i]=totk_hdr_initial(method,i);
  pthread_mutex_unlock(&hdrParameterLock);
- memset(hdrParameterDirty,1,sizeof hdrParameterDirty);front_hdr_parameters_flush();
+ memset(hdrParameterDirty[method],1,sizeof hdrParameterDirty[method]);front_hdr_parameters_flush();
 }
 static void front_hdr_parameters_load(void){
- float values[TOTK_HDR_PARAMETER_COUNT];
- for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++){
-  const TotkHDRParameter *p=&totk_hdr_parameters[i];values[i]=p->initial;
-  char word[64]={0};const char *text=NULL;
-  if(runtime_setting_word(p->file,word,sizeof word))text=word;
-  else if(i==TOTK_HDR_GAME_WHITE)text=getenv("TOTK_HDR_GAME_WHITE");
-  else if(i==TOTK_HDR_UI_WHITE)text=getenv("TOTK_HDR_UI_WHITE");
+ float values[TOTK_HDR_METHOD_COUNT][TOTK_HDR_PARAMETER_COUNT]={0};
+ for(int m=1;m<TOTK_HDR_METHOD_COUNT;m++)for(int i=0;i<TOTK_HDR_PARAMETER_COUNT;i++){
+  const TotkHDRParameter *p=&totk_hdr_parameters[i];values[m][i]=totk_hdr_initial(m,i);
+  char word[64]={0},name[128];const char *text=NULL;
+  if(runtime_setting_word(front_hdr_parameter_file(m,i,name,sizeof name),word,sizeof word))text=word;
+  else if(m==TOTK_HDR_RENODX&&i==TOTK_HDR_GAME_WHITE)text=getenv("TOTK_HDR_GAME_WHITE");
+  else if(m==TOTK_HDR_RENODX&&i==TOTK_HDR_UI_WHITE)text=getenv("TOTK_HDR_UI_WHITE");
   if(text&&*text){char *end=NULL;float v=strtof(text,&end);
    while(*end==' '||*end=='\t'||*end=='\n'||*end=='\r')end++;
-   if(end!=text&&!*end&&isfinite(v)&&v>=p->minimum&&v<=p->maximum)values[i]=v;
+   if(end!=text&&!*end&&isfinite(v)&&v>=p->minimum&&v<=p->maximum)values[m][i]=v;
   }
  }
  pthread_mutex_lock(&hdrParameterLock);memcpy(hdrParameters,values,sizeof values);hdrParametersReady=1;pthread_mutex_unlock(&hdrParameterLock);
+ char word[32]={0};int method=TOTK_HDR_RENODX;
+ if(runtime_setting_word("hdr-method.txt",word,sizeof word)){
+  word[strcspn(word," \t\r\n")]=0;
+  if(!strcmp(word,"pr582"))method=TOTK_HDR_PR582;
+  else if(!strcmp(word,"sdr-hlg"))method=TOTK_HDR_SDR_HLG;
+ }
+ atomic_store(&hdrMethod,method);
 }
 
 float front_hdr_headroom(void){return atomic_load_explicit(&hdrHeadroom,memory_order_relaxed);}
@@ -113,6 +128,15 @@ static void front_hdr_apply(int enabled){
  runtime_setting_save("hdr.txt",enabled?"on":"off","HDR / EDR");
  front_hdr_update();
  fprintf(stderr,"[hdr] EDR %s (key 8); display headroom %.3f\n",enabled?"on":"off",front_hdr_headroom());
+}
+static void front_hdr_method_set(int method){
+ if(!totk_hdr_available()||method<0||method>=TOTK_HDR_METHOD_COUNT)return;
+ front_hdr_parameters_flush();
+ if(method==TOTK_HDR_SDR){front_hdr_apply(0);return;}
+ atomic_store(&hdrMethod,method);
+ static const char *const names[]={"sdr","renodx","pr582","sdr-hlg"};
+ runtime_setting_save("hdr-method.txt",names[method],"HDR comparison method");front_hdr_apply(1);
+ fprintf(stderr,"[hdr] comparison method %s\n",names[method]);
 }
 void runtime_front_hdr_set(int enabled){if(NSThread.isMainThread)front_hdr_apply(enabled);else dispatch_async(dispatch_get_main_queue(),^{front_hdr_apply(enabled);});}
 void runtime_front_hdr_toggle(void){dispatch_async(dispatch_get_main_queue(),^{front_hdr_apply(!front_hdr_enabled());});}

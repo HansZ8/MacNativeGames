@@ -122,7 +122,7 @@ static NSString *totk_hdr_scene_msl(void) {
 }
 static NSString *totk_hdr_uniform(NSString *s) {
     if(![s containsString:@"[[buffer(0)]]"] || [s containsString:@"[[buffer(30)]]"])return nil;
-    s=[s stringByReplacingOccurrencesOfString:@"using namespace metal;" withString:@"using namespace metal;\nstruct TotkHDRUniform { float4 display; float4 tone; float4 color; float4 art; };\n"];
+    s=[s stringByReplacingOccurrencesOfString:@"using namespace metal;" withString:@"using namespace metal;\nstruct TotkHDRUniform { float4 display; float4 tone; float4 color; float4 art; float4 compare; };\n"];
     return [s stringByReplacingOccurrencesOfString:@"[[buffer(0)]]" withString:@"[[buffer(0)]], constant TotkHDRUniform& hdrConfig [[buffer(30)]]"];
 }
 static inline NSString *totk_hdr_compose_source(NSString *source) {
@@ -135,7 +135,13 @@ static inline NSString *totk_hdr_compose_source(NSString *source) {
     NSString *s=totk_hdr_uniform(source);if(!s)return nil;
     s=[s stringByReplacingOccurrencesOfString:@"using namespace metal;" withString:[@"using namespace metal;\n" stringByAppendingString:totk_hdr_scene_msl()]];
     NSString *body=@"    if (hdrConfig.display.x > 0.5) {\n"
-      "        out.m_34.xyz = hdr_scene_map(float3(_63*hdrConfig.color.y+_57,_65*hdrConfig.color.y+_59,_67*hdrConfig.color.y+_61), float3(0.2989000082,(*spvDescriptorSet0.fp_c1)._m0[0].x,(*spvDescriptorSet0.fp_c1)._m0[0].y), (*spvDescriptorSet0.fp_c1)._m0[0].z, (*spvDescriptorSet0.fp_c3)._m0[0].xy, hdrConfig.display.y, hdrConfig.tone, hdrConfig.color, hdrConfig.art) * hdrConfig.display.z;\n    }\n";
+      "        if (hdrConfig.art.z == 2.0) {\n"
+      "            float hdr_y = max(dot(max(float3(_69,_71,_73),float3(0)),float3(0.2126,0.7152,0.0722))-1.0,0.0);\n"
+      "            float hdr_gain = 1.0 + hdrConfig.art.w * hdr_y / (hdr_y + hdrConfig.compare.x);\n"
+      "            out.m_34.xyz = max(out.m_34.xyz,float3(0)) * hdr_gain * hdrConfig.display.z;\n"
+      "        } else {\n"
+      "            out.m_34.xyz = hdr_scene_map(float3(_63*hdrConfig.color.y+_57,_65*hdrConfig.color.y+_59,_67*hdrConfig.color.y+_61), float3(0.2989000082,(*spvDescriptorSet0.fp_c1)._m0[0].x,(*spvDescriptorSet0.fp_c1)._m0[0].y), (*spvDescriptorSet0.fp_c1)._m0[0].z, (*spvDescriptorSet0.fp_c3)._m0[0].xy, hdrConfig.display.y, hdrConfig.tone, hdrConfig.color, hdrConfig.art) * hdrConfig.display.z;\n"
+      "        }\n    }\n";
     return [s stringByReplacingOccurrencesOfString:anchor withString:[body stringByAppendingString:anchor]];
 }
 /* EASU's 1/3.5 input and 3.5 output scaling are retained; its final SDR bounds

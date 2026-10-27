@@ -1,8 +1,12 @@
 /* Included by nvn_mtl.m after its texture, encoder and residency helpers. */
 static pthread_mutex_t g_hdr_mu = PTHREAD_MUTEX_INITIALIZER;
-static struct { uint64_t serial, frame; id<MTLTexture> texture; float ui_white,peak; } g_hdr_swap[8];
+static struct { uint64_t serial, frame, capture_frame; id<MTLTexture> texture; float ui_white,peak; int method; } g_hdr_swap[8];
 static unsigned g_hdr_nswap;
+/* Presentation can lag replay when the upstream present ring is enabled.
+ * Retain lightweight method metadata by frame, independently of swap reuse. */
+static struct { uint64_t serial,frame; float white,peak; int method; } g_hdr_info[256];
 static __thread float t_hdr_present_white=1,t_hdr_present_peak=1;
+static __thread int t_hdr_present_method=TOTK_HDR_SDR;
 static int hdr_on(void) {
 #if TARGET_OS_OSX && !defined(GAME_BOTW)
     return totk_hdr_available();
@@ -10,19 +14,36 @@ static int hdr_on(void) {
     return 0;
 #endif
 }
+static BOOL hdr_sample_linear(MTLPixelFormat format){
+    return format==MTLPixelFormatRGBA16Float || format==MTLPixelFormatRGBA8Unorm_sRGB || format==MTLPixelFormatBGRA8Unorm_sRGB;
+}
+static BOOL hdr_present_source(id<MTLTexture> source){
+    return hdr_on() && (source.pixelFormat==MTLPixelFormatRGBA16Float || t_hdr_present_method==TOTK_HDR_SDR_HLG);
+}
 static void hdr_note_swap(const tex_t *t) {
     if (!hdr_on() || !t) return;
     pthread_mutex_lock(&g_hdr_mu);
     unsigned i=0;for (;i<g_hdr_nswap;i++) if(g_hdr_swap[i].serial==t->serial)break;
     if(i==g_hdr_nswap && i<8)g_hdr_swap[g_hdr_nswap++].serial=t->serial;
+    if(i<g_hdr_nswap){
+        g_hdr_swap[i].frame=atomic_load(&g_cur_frame);g_hdr_swap[i].ui_white=g_hdr_frame_uniform.v[3];
+        g_hdr_swap[i].peak=g_hdr_frame_peak;g_hdr_swap[i].method=(int)g_hdr_frame_uniform.v[14];
+        uint64_t f=atomic_load(&g_cur_frame);unsigned at=(unsigned)(f%256);
+        g_hdr_info[at]=(typeof(g_hdr_info[0])){t->serial,f,g_hdr_frame_uniform.v[3],g_hdr_frame_peak,(int)g_hdr_frame_uniform.v[14]};
+    }
     pthread_mutex_unlock(&g_hdr_mu);
 }
-static id<MTLTexture> hdr_swap_texture(uint64_t serial, uint64_t frame,float *white,float *peak) {
+static id<MTLTexture> hdr_swap_texture(uint64_t serial, uint64_t frame,float *white,float *peak,int *method) {
     id<MTLTexture> result=nil;
     if(hdr_on()) { pthread_mutex_lock(&g_hdr_mu);
-        for(unsigned i=0;i<g_hdr_nswap;i++)if(g_hdr_swap[i].serial==serial && (frame==UINT64_MAX || g_hdr_swap[i].frame==frame)){
-            result=g_hdr_swap[i].texture;if(white)*white=g_hdr_swap[i].ui_white;if(peak)*peak=g_hdr_swap[i].peak;
+        if(frame!=UINT64_MAX){
+            unsigned at=(unsigned)(frame%256);
+            if(g_hdr_info[at].serial==serial&&g_hdr_info[at].frame==frame){
+                if(white)*white=g_hdr_info[at].white;if(peak)*peak=g_hdr_info[at].peak;if(method)*method=g_hdr_info[at].method;
+            }
         }
+        for(unsigned i=0;i<g_hdr_nswap;i++)if(g_hdr_swap[i].serial==serial &&
+            (frame==UINT64_MAX || g_hdr_swap[i].capture_frame==frame))result=g_hdr_swap[i].texture;
         pthread_mutex_unlock(&g_hdr_mu); }
     return result;
 }
@@ -66,7 +87,7 @@ static void hdr_capture(NvProg *pr) {
        src.width>dst.width || src.height>dst.height || !S.has_vp || S.vp[0][0]!=0 || S.vp[0][1]!=0 ||
        S.vp[0][2]!=(float)src.width || S.vp[0][3]!=(float)src.height || (S.color.blend_en&1) || S.ds.dt || S.ds.st)return;
     rp_end();blit_close();rs_sync();
-    id<MTLTexture> out=hdr_swap_texture(R.rt.color[0]->serial,UINT64_MAX,NULL,NULL);
+    id<MTLTexture> out=hdr_swap_texture(R.rt.color[0]->serial,UINT64_MAX,NULL,NULL,NULL);
     if(!out || out.width!=dst.width || out.height!=dst.height) {
         MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:dst.width height:dst.height mipmapped:NO];
         d.storageMode=MTLStorageModePrivate;d.usage=MTLTextureUsageShaderRead|MTLTextureUsageRenderTarget;
@@ -89,6 +110,6 @@ static void hdr_capture(NvProg *pr) {
     [en barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:MTL4VisibilityOptionDevice];
     [g_bloomq_args setTexture:src.gpuResourceID atIndex:0];[en setArgumentTable:g_bloomq_args atStages:MTLRenderStageFragment];
     [en setViewport:(MTLViewport){0,0,src.width,src.height,0,1}];[en setRenderPipelineState:pso];[en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];m4_end(en);
-    pthread_mutex_lock(&g_hdr_mu);g_hdr_swap[slot].frame=atomic_load(&g_cur_frame);g_hdr_swap[slot].ui_white=g_hdr_frame_uniform.v[3];g_hdr_swap[slot].peak=g_hdr_frame_peak;pthread_mutex_unlock(&g_hdr_mu);
+    pthread_mutex_lock(&g_hdr_mu);g_hdr_swap[slot].frame=atomic_load(&g_cur_frame);g_hdr_swap[slot].capture_frame=atomic_load(&g_cur_frame);g_hdr_swap[slot].method=(int)g_hdr_frame_uniform.v[14];g_hdr_swap[slot].ui_white=g_hdr_frame_uniform.v[3];g_hdr_swap[slot].peak=g_hdr_frame_peak;pthread_mutex_unlock(&g_hdr_mu);
     static uint64_t n;if(++n%1200==1)MLOG("[hdr] preserved float canvas before SDR copy (%llu frames)",n);
 }

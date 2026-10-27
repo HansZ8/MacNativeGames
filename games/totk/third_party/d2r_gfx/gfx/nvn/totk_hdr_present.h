@@ -24,6 +24,30 @@ static NSString *totk_hdr_present_source(MTLPixelFormat format, BOOL hdrAvailabl
         "float3 hdr_encode(float3 c) {\n"
         "    return select(c*12.92,1.055*pow(max(c,float3(0)),float3(1.0/2.4))-0.055,c>0.0031308);\n"
         "}\n"
+        "\n"
+        "// PR #582's original scene-guided gain is applied by compose. Its display\n"
+        "// shoulder preserves SDR white and fits the gain result into current headroom.\n"
+        "float3 hdr_pr_fit(float3 c,float h){\n"
+        "    c=select(max(c,float3(0)),float3(0),!isfinite(c));h=max(h,1.0);\n"
+        "    float p=max(c.r,max(c.g,c.b));if(p<=1.0)return c;\n"
+        "    if(h<=1.0)return c/p;\n"
+        "    float k=max(1.0,0.75*h);\n"
+        "    float q=p<=k?p:k+(h-k)*(1.0-exp(-(p-k)/(h-k)));\n"
+        "    return c*(q/p);\n"
+        "}\n"
+        "// The original local SDR expansion, with its HLG-shaped creative highlight\n"
+        "// curve. It consumes a finished SDR frame (including UI), not scene lighting.\n"
+        "float3 hdr_sdr_hlg(float3 c,float linearInput,float ceiling){\n"
+        "    c=clamp(c,0.0,1.0);if(linearInput<0.5)c=hdr_decode(c);\n"
+        "    float p=max(c.r,max(c.g,c.b));ceiling=clamp(ceiling,1.0,8.0);\n"
+        "    if(p>0.60 && ceiling>1.0){\n"
+        "        float t=clamp((p-0.60)/0.40,0.0,1.0);\n"
+        "        float hlg=(exp((0.5+0.5*t-0.55991073)/0.17883277)+0.28466892-1.0)/11.0;\n"
+        "        float extra=(ceiling-1.0)*clamp(hlg,0.0,1.0)*smoothstep(0.0,1.0,t);\n"
+        "        c*=1.0+extra/p;\n"
+        "    }\n"
+        "    return clamp(c,0.0,ceiling);\n"
+        "}\n"
         "// Bound the display gamut on a constant-luminance ray. The scene has already\n"
         "// been tone mapped: applying another highlight shoulder here would remap it.\n"
         "// Convert primaries numerically; the layer keeps extended-linear-sRGB metadata.\n"
@@ -47,6 +71,11 @@ static NSString *totk_hdr_present_source(MTLPixelFormat format, BOOL hdrAvailabl
         "}\n";
     source=[source stringByReplacingOccurrencesOfString:@"struct Crop" withString:[helpers stringByAppendingString:@"struct Crop"]];
     if(edr)source=[source stringByReplacingOccurrencesOfString:@"return t.sample(s, clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw));" withString:@"float4 v=t.sample(s, clamp(in.uv * c.rect.zw + c.rect.xy, c.edge.xy, c.edge.zw));return float4(hdr_decode(v.rgb),v.a);"];
-    source=[source stringByAppendingFormat:@"\nstruct HDRCrop{float4 rect;float4 edge;float headroom;float uiWhite;};\nfragment float4 fshdr(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant HDRCrop& c [[buffer(0)]]) {float3 v=t.sample(s,clamp(in.uv*c.rect.zw+c.rect.xy,c.edge.xy,c.edge.zw)).rgb; float3 rgb=hdr_display_bound(v*c.uiWhite,c.headroom);return float4(%@,1);}",edr?@"rgb":@"hdr_encode(rgb)"];
+    source=[source stringByAppendingFormat:@"\nstruct HDRCrop{float4 rect;float4 edge;float headroom;float uiWhite;float method;float linearInput;};\n"
+      "fragment float4 fshdr(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant HDRCrop& c [[buffer(0)]]) {\n"
+      "float3 v=t.sample(s,clamp(in.uv*c.rect.zw+c.rect.xy,c.edge.xy,c.edge.zw)).rgb;\n"
+      "if(c.method==3.0)v=hdr_sdr_hlg(v,c.linearInput,c.headroom);\n"
+      "else {v*=c.uiWhite;if(c.method==2.0)v=hdr_pr_fit(v,c.headroom); }\n"
+      "float3 rgb=hdr_display_bound(v,c.headroom);return float4(%@,1);}",edr?@"rgb":@"hdr_encode(rgb)"];
     return source;
 }

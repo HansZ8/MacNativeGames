@@ -35,4 +35,4 @@ Source: [Souperman9/renodx at 40d764d](https://github.com/Souperman9/renodx/tree
 License: `games/totk/third_party/d2r_gfx/gfx/nvn/LICENSE.renodx`.
 The host presentation and compatibility integration builds on the MIT contribution
 in [MacNativeGames PR #582](https://github.com/ly05010419/MacNativeGames/pull/582);
-its highlight-gain formula is not used.
+its original highlight-gain formula and display shoulder are available as a separate PR582 comparison method. The default scene method remains the RenoDX-style implementation.
