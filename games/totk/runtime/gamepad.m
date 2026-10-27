@@ -378,11 +378,37 @@ static void mouse_tick(void) {
     if (feed) runtime_motion_feed_mouse(acc, gyro, runtime_now_ns());
 }
 
+/* The panel's shared mouse/trackpad sensitivity, in the upstream 1..100 units.
+ * A saved UI choice wins over the environment, which supplies the initial value. */
+static pthread_once_t mouseSensitivityOnce=PTHREAD_ONCE_INIT;
+static _Atomic int mouseSensitivity;
+static void load_mouse_sensitivity(void){
+ char word[32]={0};int value=mouse_look_setting(getenv("TOTK_MOUSE_SENSITIVITY"),1,100,50);
+ if(runtime_setting_word("mouse-sensitivity.txt",word,sizeof word)){
+  char *end=NULL;long v=strtol(word,&end,10);
+  while(*end==' '||*end=='\t'||*end=='\n'||*end=='\r')end++;
+  if(end!=word&&!*end&&v>=1&&v<=100)value=(int)v;
+ }
+ atomic_store(&mouseSensitivity,value);
+}
+int runtime_mouse_sensitivity(void){pthread_once(&mouseSensitivityOnce,load_mouse_sensitivity);return atomic_load(&mouseSensitivity);}
+void runtime_mouse_sensitivity_set(int value){
+ pthread_once(&mouseSensitivityOnce,load_mouse_sensitivity);
+ if(value<1)value=1;if(value>100)value=100;
+ if(atomic_exchange(&mouseSensitivity,value)==value)return;
+ pthread_mutex_lock(&gamepadLock);
+ mouseSettings.sensitivity=value;
+ mouseLook.x=mouseLook.y=mouseLook.pitch_move=mouseLook.yaw_move=0;mouseRX=mouseRY=0;
+ pthread_mutex_unlock(&gamepadLock);
+ char word[32];snprintf(word,sizeof word,"%d",value);runtime_setting_save("mouse-sensitivity.txt",word,"mouse / trackpad sensitivity");
+}
+
 static void mouse_apply(int on) {   /* start or stop the ticks and the gyro takeover */
     if (on) {
         const char *g = getenv("TOTK_MOUSE_GYRO");
         MouseLookSettings settings = mouse_look_settings(getenv("TOTK_MOUSE_SENSITIVITY"), getenv("TOTK_MOUSE_INVERT_Y"),
                                                          getenv("TOTK_MOUSE_COUNTERWEIGHT"), getenv("TOTK_MOUSE_DECAY"), getenv("TOTK_MOUSE_MIN_DECAY"));
+        settings.sensitivity=runtime_mouse_sensitivity();
         int gyro = runtime_gyro_enabled() && !(g && !strcmp(g, "0"));
         pthread_mutex_lock(&gamepadLock);
         mouseSettings = settings; mouse_look_reset(&mouseLook); mouseRX = mouseRY = 0; mouseGyro = gyro;

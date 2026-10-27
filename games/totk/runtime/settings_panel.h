@@ -67,6 +67,11 @@ static void settings_window_for(int mode) {
 static void settings_refresh_all(void);
 @interface TOTKSettingRow:NSObject
 @property(copy) NSString *title;
+@property(copy) NSString *help;
+@property BOOL slider;
+@property int minimum,maximum,step;
+@property(copy) NSString *(^valueTitle)(int value);
+@property(strong) NSTextField *readout;
 @property(copy) NSArray<NSString *> *choices;   /* nil: an on / off switch */
 @property(copy) NSArray<NSNumber *> *values;    /* what each choice sets */
 @property(copy) int (^get)(void);
@@ -78,13 +83,18 @@ static void settings_refresh_all(void);
 @end
 @implementation TOTKSettingRow
 -(void)changed:(id)sender{
- int v=[sender isKindOfClass:NSSwitch.class]?((NSSwitch *)sender).state==NSControlStateValueOn:self.values[(NSUInteger)MAX(0,((NSPopUpButton *)sender).indexOfSelectedItem)].intValue;
+ int v;
+ if(self.slider){
+  v=self.minimum+(int)lround((((NSSlider *)sender).doubleValue-self.minimum)/self.step)*self.step;
+  v=MAX(self.minimum,MIN(self.maximum,v));((NSSlider *)sender).doubleValue=v;
+ }else v=[sender isKindOfClass:NSSwitch.class]?((NSSwitch *)sender).state==NSControlStateValueOn:self.values[(NSUInteger)MAX(0,((NSPopUpButton *)sender).indexOfSelectedItem)].intValue;
  if(self.set)self.set(v);
- [self.control.window makeFirstResponder:self.control.window.contentView];   /* key 1 and Esc keep reaching the window */
- settings_refresh_all();   /* a pick may change another row (frame lock / interpolation) */
+ if(!self.slider)[self.control.window makeFirstResponder:self.control.window.contentView];
+ settings_refresh_all();
 }
 -(void)refresh{
  int v=self.get?self.get():0;
+ if(self.slider){((NSSlider *)self.control).doubleValue=v;self.readout.stringValue=self.valueTitle?self.valueTitle(v):[NSString stringWithFormat:@"%d",v];return;}
  if(!self.choices){((NSSwitch *)self.control).state=v?NSControlStateValueOn:NSControlStateValueOff;return;}
  NSPopUpButton *p=(NSPopUpButton *)self.control;
  if(self.firstTitle&&p.numberOfItems){NSString *t=self.firstTitle();if(![[p itemAtIndex:0].title isEqualToString:t])[p itemAtIndex:0].title=t;}
@@ -139,6 +149,14 @@ static NSString *settings_pad_auto_text(void) {
  return settings_text("自动（未接手柄）","Auto (no controller)");
 }
 
+static TOTKSettingRow *settings_mouse_sensitivity(void){
+ TOTKSettingRow *r=settings_row(settings_text("鼠标／触摸板灵敏度","Mouse / trackpad sensitivity"),nil,nil,
+  ^int{return runtime_mouse_sensitivity();},^(int v){runtime_mouse_sensitivity_set(v);});
+ r.slider=YES;r.minimum=1;r.maximum=100;r.step=1;
+ r.valueTitle=^NSString *(int v){return [NSString stringWithFormat:@"%d",v];};
+ r.help=settings_text("1–100，默认 50。数值越大转动越快；即时生效并保存，鼠标与触摸板共用。","1–100, default 50. Higher turns faster. Applies live and is saved; shared by mouse and trackpad.");return r;
+}
+
 static NSArray<TOTKSettingRow *> *settings_rows(void) {
  NSMutableArray<TOTKSettingRow *> *rows=[NSMutableArray array];
  [rows addObject:settings_row(settings_text("性能信息","Overlay"),
@@ -189,6 +207,7 @@ static NSArray<TOTKSettingRow *> *settings_rows(void) {
  else [rows addObject:settings_row(bow,nil,nil,^int{return runtime_triggers_choice();},^(int v){runtime_triggers_choose(v);})];
  [rows addObject:settings_row(settings_text("鼠标操作（视角、按键）","Mouse (camera, buttons)"),nil,nil,
   ^int{return runtime_mouse_enabled();},^(int v){runtime_mouse_set(v);})];
+ [rows addObject:settings_mouse_sensitivity()];
  [rows addObject:settings_feedback_row(0)];
  [rows addObject:settings_gain_row()];
  [rows addObject:settings_feedback_row(1)];
@@ -238,9 +257,16 @@ enum { SETTINGS_W = 520, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 5
   band.layer.backgroundColor=[NSColor colorWithCalibratedWhite:0 alpha:0.28].CGColor;band.layer.cornerRadius=6;[self addSubview:band];
   NSTextField *label=[NSTextField labelWithString:r.title];label.font=[NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
   label.textColor=[NSColor colorWithCalibratedWhite:0.92 alpha:1];label.frame=NSMakeRect(12,floor((rowH-18)/2),rw-SETTINGS_POP_W-24,18);[band addSubview:label];
-  if(!r.choices){NSSwitch *s=[NSSwitch new];[s sizeToFit];s.frame=NSMakeRect(rw-12-s.frame.size.width,(rowH-s.frame.size.height)/2,s.frame.size.width,s.frame.size.height);r.control=s;}
+  if(r.slider){
+   NSSlider *slider=[NSSlider sliderWithValue:r.get?r.get():r.minimum minValue:r.minimum maxValue:r.maximum target:r action:@selector(changed:)];
+   slider.continuous=YES;slider.frame=NSMakeRect(rw-SETTINGS_POP_W-8,(rowH-24)/2,SETTINGS_POP_W-90,24);r.control=slider;
+   NSTextField *value=[NSTextField labelWithString:@""];value.alignment=NSTextAlignmentRight;value.font=[NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+   value.textColor=label.textColor;value.frame=NSMakeRect(rw-88,(rowH-18)/2,78,18);[band addSubview:value];r.readout=value;
+  }
+  else if(!r.choices){NSSwitch *s=[NSSwitch new];[s sizeToFit];s.frame=NSMakeRect(rw-12-s.frame.size.width,(rowH-s.frame.size.height)/2,s.frame.size.width,s.frame.size.height);r.control=s;}
   else{NSPopUpButton *p=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(rw-SETTINGS_POP_W-8,floor((rowH-26)/2),SETTINGS_POP_W,26) pullsDown:NO];[p addItemsWithTitles:r.choices];
    p.enabled=r.set!=nil;r.control=p;}
+  r.control.toolTip=r.help;label.toolTip=r.help;
   r.control.refusesFirstResponder=YES;r.control.target=r;r.control.action=@selector(changed:);[band addSubview:r.control];[self.controllerTargets addObject:band];
  }
  CGFloat bw=(SETTINGS_W-28-10)/2;
@@ -290,7 +316,8 @@ enum { SETTINGS_W = 520, SETTINGS_ROW_H = 34, SETTINGS_GAP = 6, SETTINGS_TOP = 5
  NSInteger i=self.controllerIndex;if(![self controllerEnabled:i])return;
  if(i>=(NSInteger)self.rows.count){if(select)[(NSButton *)self.controllerTargets[i] performClick:nil];return;}
  TOTKSettingRow *r=self.rows[i];
- if(r.choices){
+ if(r.slider){NSSlider *slider=(NSSlider *)r.control;slider.doubleValue=MAX(r.minimum,MIN(r.maximum,slider.doubleValue+step*r.step));}
+ else if(r.choices){
   NSPopUpButton *p=(NSPopUpButton *)r.control;NSInteger n=p.numberOfItems;if(n<2)return;
   NSInteger index=p.indexOfSelectedItem;if(index<0)index=0;
   [p selectItemAtIndex:(index+step+n)%n];

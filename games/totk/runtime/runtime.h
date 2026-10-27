@@ -155,6 +155,8 @@ int runtime_setting_word(const char *name, char *word, size_t size);   /* runtim
 void runtime_setting_save(const char *name, const char *word, const char *what);   /* runtime/gamepad.m: saves one; what names it in a failure line */
 int runtime_mouse_set(int on);              /* runtime/gamepad.m: the settings panel's mouse mode, saved; returns it */
 int runtime_mouse_enabled(void);
+int runtime_mouse_sensitivity(void);   /* 1..100 (default 50), mouse and trackpad */
+void runtime_mouse_sensitivity_set(int value);   /* applied live and saved */
 void runtime_mouse_set_hook(void (*hook)(void));   /* the window (frontend.m): mouse mode changed, on the main queue */
 void runtime_mouse_move(double dx, double dy);      /* points, AppKit's deltaX / deltaY (down positive) */
 void runtime_mouse_button(int button, int down);    /* main thread; 0 left, 1 right, 2 middle, 3 and 4 the side buttons */
