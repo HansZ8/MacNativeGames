@@ -1,0 +1,22 @@
+diff --git a/nxnative/dm/tools/patch_nso.py b/nxnative/dm/tools/patch_nso.py
+index a266e1a..2813812 100644
+--- a/nxnative/dm/tools/patch_nso.py
++++ b/nxnative/dm/tools/patch_nso.py
+@@ -69,6 +69,17 @@ else:
+ #   DM_PATCHES_EXTRA (os.pathsep-separated files outside the repository): CUTS only, added after the registered ones of the same build (an Android port's 60 fps code bytes from a
+ #     FPSLocker config, porter/fpslocker.py); an overlap with a registered cut fails that cut's original-bytes assert
+ PATCH_FILES = [os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sdk_patches.py')] + sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), '../games/*/patches.py')))
++# Honor explicitly selected external profiles for rewriter patches as game.py
++# already does for their constants. Replace by title directory, never by build
++# ID: the duplicate-build check below must still reject conflicting profiles.
++if os.environ.get('DM_GAMES_FIRST') == '1':
++    for root in reversed([p for p in os.environ.get('DM_GAMES_DIR', '').split(os.pathsep) if p]):
++        for path in sorted(glob.glob(os.path.join(root, '*', 'patches.py'))):
++            title = os.path.basename(os.path.dirname(path))
++            if not re.fullmatch(r'[0-9A-Fa-f]{16}', title):
++                raise ValueError(f'invalid external patch profile: {path}')
++            PATCH_FILES = [p for p in PATCH_FILES if os.path.basename(os.path.dirname(p)).lower() != title.lower()]
++            PATCH_FILES.append(path)
+ EXTRA_PATCH_FILES = [p for p in os.environ.get('DM_PATCHES_EXTRA', '').split(os.pathsep) if p]
+ def load_patches():
+     tables, where = {'CUTS': {}, 'OBS': {}, 'FRAME_STEP': {}}, {}

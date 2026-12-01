@@ -19,7 +19,7 @@ static void hdr_note_swap(const tex_t *t) {
 }
 static id<MTLTexture> hdr_swap_texture(uint64_t serial, uint64_t frame,float *white,float *peak) {
     id<MTLTexture> result=nil;
-    if(hdr_on()) { pthread_mutex_lock(&g_hdr_mu);
+    if(totk_hdr_active()) { pthread_mutex_lock(&g_hdr_mu);
         for(unsigned i=0;i<g_hdr_nswap;i++)if(g_hdr_swap[i].serial==serial && (frame==UINT64_MAX || g_hdr_swap[i].frame==frame)){
             result=g_hdr_swap[i].texture;if(white)*white=g_hdr_swap[i].ui_white;if(peak)*peak=g_hdr_swap[i].peak;
         }
